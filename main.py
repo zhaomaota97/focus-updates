@@ -31,6 +31,17 @@ def health():
     return {"ok": True, "platform": PLATFORM, "hasBundle": os.path.isfile(META_PATH)}
 
 
+@app.get("/")
+def index():
+    """访问根路径时给个可读说明，避免看起来像挂了。"""
+    return {
+        "service": "focus-updates",
+        "desc": "自建 Expo OTA 更新服务器（协议 v1）",
+        "endpoints": ["/manifest", "/static/*", "/health"],
+        "hasBundle": os.path.isfile(META_PATH),
+    }
+
+
 def _read_meta():
     with open(META_PATH, encoding="utf-8") as f:
         return json.load(f)
