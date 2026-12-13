@@ -91,7 +91,12 @@ def manifest(request: Request):
     # expo-updates 客户端会执行 UUID.fromString(manifest.getID())，
     # 传 32 位裸 hash 会抛 IllegalArgumentException → 更新被静默丢弃（不报错、不生效）。
     digest = hashlib.sha256((bundle + str(launched_at)).encode("utf-8")).hexdigest()
-    manifest_id = f"{digest[0:8]}-{digest[8:12]}-{digest[12:16]}-{digest[16:20]}-{digest[20:32]}"
+    # 按 RFC 4122 摆好 version(4)/variant(8-b) 位，避免过于严格的解析器挑刺
+    version_fixed = "4" + digest[13:16]
+    variant_fixed = "89ab"[int(digest[16], 16) % 4] + digest[17:20]
+    manifest_id = (
+        f"{digest[0:8]}-{digest[8:12]}-{version_fixed}-{variant_fixed}-{digest[20:32]}"
+    )
 
     body = {
         "id": manifest_id,
