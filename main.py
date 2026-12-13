@@ -37,7 +37,10 @@ def _read_meta():
 
 
 def _base_url(request: Request) -> str:
-    return str(request.base_url).rstrip("/")
+    """容器在 Traefik 后面是明文 HTTP，必须按转发头还原对外的 https 地址。"""
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip()
+    host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "updates.focus.beer").split(",")[0].strip()
+    return f"{proto}://{host}"
 
 
 @app.get("/manifest")
