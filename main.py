@@ -33,6 +33,10 @@ log = logging.getLogger("focus-updates")
 PLATFORM = os.environ.get("UPDATES_PLATFORM", "android")
 DATA_DIR = os.environ.get("UPDATES_DIR", "/data")
 DEFAULT_APP = os.environ.get("UPDATES_DEFAULT_APP", "caixin")
+# 配置后 manifest 里的资源 URL 指向 CDN（对象存储布局：<CDN_BASE>/<CDN_OTA_PREFIX>/<app>/...）
+# 留空则维持现状：由本服务的 /static 提供（不占 CDN，但也占 ECS 带宽）
+CDN_BASE = os.environ.get("CDN_BASE", "").rstrip("/")
+CDN_OTA_PREFIX = os.environ.get("CDN_OTA_PREFIX", "ota").strip("/")
 
 
 def app_dir(app: str) -> str:
@@ -60,7 +64,7 @@ def health():
                 apps.append(name)
     if os.path.isfile(os.path.join(DATA_DIR, "metadata.json")):
         apps.append(f"{DEFAULT_APP}(root)")
-    return {"ok": True, "platform": PLATFORM, "defaultApp": DEFAULT_APP, "apps": sorted(apps)}
+    return {"ok": True, "platform": PLATFORM, "defaultApp": DEFAULT_APP, "apps": sorted(apps), "cdn": CDN_BASE or None}
 
 
 @app.get("/")
@@ -98,6 +102,11 @@ def _build_manifest(request: Request, app_name: str):
 
     base = _base_url(request)
     prefix = "" if app_dir(app_name) == DATA_DIR else f"/{app_name}"
+    # 资源 URL 前缀：配了 CDN 就走 CDN（2.4MB 的包不再占 ECS 带宽），否则回落到本服务
+    if CDN_BASE:
+        asset_base = f"{CDN_BASE}/{CDN_OTA_PREFIX}/{app_name}"
+    else:
+        asset_base = f"{base}{prefix}/static"
     launched_at = int(os.path.getmtime(mp) * 1000)
     runtime = request.headers.get("expo-runtime-version", "1.0.0")
     log.info(
@@ -119,7 +128,7 @@ def _build_manifest(request: Request, app_name: str):
         assets.append(
             {
                 "key": path,
-                "url": f"{base}{prefix}/static/{path}",
+                "url": f"{asset_base}/{path}",
                 "contentType": f"image/{'jpeg' if ext == 'jpg' else ext}",
                 "hash": os.path.basename(path),
             }
@@ -141,7 +150,7 @@ def _build_manifest(request: Request, app_name: str):
         "runtimeVersion": runtime,
         "launchAsset": {
             "key": bundle,
-            "url": f"{base}{prefix}/static/{bundle}",
+            "url": f"{asset_base}/{bundle}",
             "contentType": "application/octet-stream",
         },
         "assets": assets,
