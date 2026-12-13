@@ -164,12 +164,18 @@ if os.path.isdir(_default_dir):
 
 
 def _mount_app_statics() -> None:
-    """为 /data 下每个子应用挂载 /<app>/static。"""
+    """为 /data 下每个子应用挂载 /<name>/static。
+
+    注意：**默认应用也必须挂载** /<name>/static。
+    因为 manifest 里给客户端的 URL 带 /<app>/ 前缀（见 _build_manifest 的 prefix），
+    以前这里把默认应用排除掉，导致默认应用的 bundle URL 404，
+    客户端表现为 "Failed to check for update"。
+    """
     if not os.path.isdir(DATA_DIR):
         return
     for name in os.listdir(DATA_DIR):
         d = os.path.join(DATA_DIR, name)
-        if os.path.isdir(d) and d != _default_dir:
+        if os.path.isdir(d):
             app.mount(f"/{name}/static", StaticFiles(directory=d), name=f"static-{name}")
 
 
