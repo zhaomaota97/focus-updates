@@ -19,12 +19,15 @@
 
 import hashlib
 import json
+import logging
 import os
 from datetime import datetime, timezone
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+
+log = logging.getLogger("focus-updates")
 
 PLATFORM = os.environ.get("UPDATES_PLATFORM", "android")
 DATA_DIR = os.environ.get("UPDATES_DIR", "/data")
@@ -96,6 +99,13 @@ def _build_manifest(request: Request, app_name: str):
     prefix = "" if app_dir(app_name) == DATA_DIR else f"/{app_name}"
     launched_at = int(os.path.getmtime(mp) * 1000)
     runtime = request.headers.get("expo-runtime-version", "1.0.0")
+    log.info(
+        "manifest app=%s runtime=%s platform=%s ua=%s",
+        app_name,
+        runtime,
+        request.headers.get("expo-platform", "-"),
+        (request.headers.get("user-agent") or "-")[:48],
+    )
 
     assets = []
     seen = set()
