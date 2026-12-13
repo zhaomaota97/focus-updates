@@ -87,9 +87,11 @@ def manifest(request: Request):
             }
         )
 
-    manifest_id = hashlib.sha256(
-        (bundle + str(launched_at)).encode("utf-8")
-    ).hexdigest()[:32]
+    # ⚠️ id 必须是标准 UUID 字符串（8-4-4-4-12）。
+    # expo-updates 客户端会执行 UUID.fromString(manifest.getID())，
+    # 传 32 位裸 hash 会抛 IllegalArgumentException → 更新被静默丢弃（不报错、不生效）。
+    digest = hashlib.sha256((bundle + str(launched_at)).encode("utf-8")).hexdigest()
+    manifest_id = f"{digest[0:8]}-{digest[8:12]}-{digest[12:16]}-{digest[16:20]}-{digest[20:32]}"
 
     body = {
         "id": manifest_id,
