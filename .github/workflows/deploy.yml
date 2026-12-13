@@ -1,0 +1,20 @@
+name: deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    uses: zhaomaota97/focus-infra/.github/workflows/deploy-app.yml@v1
+    with:
+      app: focus-updates
+      type: docker
+      domain: updates.focus.beer
+      port: 8080
+      health_path: /health
+      memory_limit: 128m
+      transport: ssh # 新应用名没有 ACR 仓库，直接用 SSH 传镜像
+      volumes: /srv/updates/caixin:/data:ro
+    secrets: inherit
