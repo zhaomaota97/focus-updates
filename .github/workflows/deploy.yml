@@ -7,7 +7,7 @@ on:
 
 jobs:
   deploy:
-    uses: zhaomaota97/focus-infra/.github/workflows/deploy-app.yml@v1
+    uses: zhaomaota97/focus-infra/.github/workflows/deploy-app.yml@v2
     with:
       app: focus-updates
       type: docker
