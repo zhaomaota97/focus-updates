@@ -16,6 +16,6 @@ jobs:
       health_path: /health
       memory_limit: 128m
       transport: ssh # 新应用名没有 ACR 仓库，直接用 SSH 传镜像
-      volumes: /srv/updates/caixin:/data:ro
+      volumes: /srv/updates:/data:ro
       compress: true
     secrets: inherit

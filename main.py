@@ -1,13 +1,20 @@
-"""自建 Expo Updates 服务器（协议 v1）。
+"""自建 Expo Updates 服务器（协议 v1）+ 多应用共用
 
 客户端（expo-updates）请求：
     GET <updates.url>/manifest
     headers: expo-platform, expo-runtime-version, expo-protocol-version: 1
 
-返回 JSON manifest + 静态资源。目录结构（由 CI 上传）：
-    /data/android/metadata.json      ← expo export 产物
-    /data/android/_expo/static/js/android/*.hbc
-    /data/android/assets/*
+多应用：一个服务带多个 App 的更新。
+    /manifest              → 默认应用（UPDATES_DEFAULT_APP，默认 caixin）
+    /<app>/manifest        → 指定应用，如 /recall/manifest
+    /static/*              → 默认应用的静态资源
+    /<app>/static/*        → 指定应用的静态资源
+
+目录结构（CI 上传）：
+    /data/<app>/metadata.json
+    /data/<app>/_expo/static/js/android/*.hbc
+    /data/<app>/assets/*
+默认应用可以放在 /data 根下（兼容早期单应用部署），此时 DEFAULT_APP 目录 = /data 本身。
 """
 
 import hashlib
@@ -21,30 +28,48 @@ from fastapi.staticfiles import StaticFiles
 
 PLATFORM = os.environ.get("UPDATES_PLATFORM", "android")
 DATA_DIR = os.environ.get("UPDATES_DIR", "/data")
-META_PATH = os.path.join(DATA_DIR, "metadata.json")
+DEFAULT_APP = os.environ.get("UPDATES_DEFAULT_APP", "caixin")
+
+
+def app_dir(app: str) -> str:
+    """默认应用若在 /data 根（早期单应用部署）就直接用根，否则用子目录。"""
+    if app != DEFAULT_APP:
+        return os.path.join(DATA_DIR, app)
+    nested = os.path.join(DATA_DIR, app)
+    return nested if os.path.isdir(nested) else DATA_DIR
+
+
+def meta_path(app: str) -> str:
+    return os.path.join(app_dir(app), "metadata.json")
+
 
 app = FastAPI(title="focus-updates", docs_url=None, redoc_url=None, openapi_url=None)
 
 
 @app.get("/health")
 def health():
-    return {"ok": True, "platform": PLATFORM, "hasBundle": os.path.isfile(META_PATH)}
+    apps = []
+    if os.path.isdir(DATA_DIR):
+        for name in os.listdir(DATA_DIR):
+            p = os.path.join(DATA_DIR, name)
+            if os.path.isdir(p) and os.path.isfile(os.path.join(p, "metadata.json")):
+                apps.append(name)
+    if os.path.isfile(os.path.join(DATA_DIR, "metadata.json")):
+        apps.append(f"{DEFAULT_APP}(root)")
+    return {"ok": True, "platform": PLATFORM, "defaultApp": DEFAULT_APP, "apps": sorted(apps)}
 
 
 @app.get("/")
 def index():
-    """访问根路径时给个可读说明，避免看起来像挂了。"""
     return {
         "service": "focus-updates",
-        "desc": "自建 Expo OTA 更新服务器（协议 v1）",
-        "endpoints": ["/manifest", "/static/*", "/health"],
-        "hasBundle": os.path.isfile(META_PATH),
+        "desc": "自建 Expo OTA 更新服务器（协议 v1，多应用）",
+        "usage": {
+            "default": "/manifest",
+            "by_app": "/<app>/manifest（如 /recall/manifest）",
+        },
+        "health": "/health",
     }
-
-
-def _read_meta():
-    with open(META_PATH, encoding="utf-8") as f:
-        return json.load(f)
 
 
 def _base_url(request: Request) -> str:
@@ -54,21 +79,23 @@ def _base_url(request: Request) -> str:
     return f"{proto}://{host}"
 
 
-@app.get("/manifest")
-def manifest(request: Request):
-    runtime = request.headers.get("expo-runtime-version", "1.0.0")
-    if not os.path.isfile(META_PATH):
-        # 204 = 没有可用更新，客户端继续用内置包
+def _build_manifest(request: Request, app_name: str):
+    mp = meta_path(app_name)
+    if not os.path.isfile(mp):
+        # 204 = 该应用还没有可用更新，客户端继续用内置包
         return JSONResponse(status_code=204, content=None)
 
-    meta = _read_meta()
+    with open(mp, encoding="utf-8") as f:
+        meta = json.load(f)
     file_meta = (meta.get("fileMetadata") or {}).get(PLATFORM) or {}
     bundle = (file_meta.get("bundle") or "").replace("\\", "/")
     if not bundle:
         return JSONResponse(status_code=204, content=None)
 
     base = _base_url(request)
-    launched_at = int(os.path.getmtime(META_PATH) * 1000)
+    prefix = "" if app_dir(app_name) == DATA_DIR else f"/{app_name}"
+    launched_at = int(os.path.getmtime(mp) * 1000)
+    runtime = request.headers.get("expo-runtime-version", "1.0.0")
 
     assets = []
     seen = set()
@@ -81,7 +108,7 @@ def manifest(request: Request):
         assets.append(
             {
                 "key": path,
-                "url": f"{base}/static/{path}",
+                "url": f"{base}{prefix}/static/{path}",
                 "contentType": f"image/{'jpeg' if ext == 'jpg' else ext}",
                 "hash": os.path.basename(path),
             }
@@ -90,13 +117,10 @@ def manifest(request: Request):
     # ⚠️ id 必须是标准 UUID 字符串（8-4-4-4-12）。
     # expo-updates 客户端会执行 UUID.fromString(manifest.getID())，
     # 传 32 位裸 hash 会抛 IllegalArgumentException → 更新被静默丢弃（不报错、不生效）。
-    digest = hashlib.sha256((bundle + str(launched_at)).encode("utf-8")).hexdigest()
-    # 按 RFC 4122 摆好 version(4)/variant(8-b) 位，避免过于严格的解析器挑刺
+    digest = hashlib.sha256((app_name + bundle + str(launched_at)).encode("utf-8")).hexdigest()
     version_fixed = "4" + digest[13:16]
     variant_fixed = "89ab"[int(digest[16], 16) % 4] + digest[17:20]
-    manifest_id = (
-        f"{digest[0:8]}-{digest[8:12]}-{version_fixed}-{variant_fixed}-{digest[20:32]}"
-    )
+    manifest_id = f"{digest[0:8]}-{digest[8:12]}-{version_fixed}-{variant_fixed}-{digest[20:32]}"
 
     body = {
         "id": manifest_id,
@@ -106,14 +130,13 @@ def manifest(request: Request):
         "runtimeVersion": runtime,
         "launchAsset": {
             "key": bundle,
-            "url": f"{base}/static/{bundle}",
+            "url": f"{base}{prefix}/static/{bundle}",
             "contentType": "application/octet-stream",
         },
         "assets": assets,
         "metadata": {},
         "extra": {},
     }
-
     return JSONResponse(
         body,
         headers={
@@ -124,7 +147,30 @@ def manifest(request: Request):
     )
 
 
-if not os.path.isdir(DATA_DIR):
-    os.makedirs(DATA_DIR, exist_ok=True)
+@app.get("/manifest")
+def manifest_default(request: Request):
+    return _build_manifest(request, DEFAULT_APP)
 
-app.mount("/static", StaticFiles(directory=DATA_DIR), name="static")
+
+@app.get("/{app_name}/manifest")
+def manifest_app(app_name: str, request: Request):
+    return _build_manifest(request, app_name)
+
+
+# 默认应用的静态资源
+_default_dir = app_dir(DEFAULT_APP)
+if os.path.isdir(_default_dir):
+    app.mount("/static", StaticFiles(directory=_default_dir), name="static")
+
+
+def _mount_app_statics() -> None:
+    """为 /data 下每个子应用挂载 /<app>/static。"""
+    if not os.path.isdir(DATA_DIR):
+        return
+    for name in os.listdir(DATA_DIR):
+        d = os.path.join(DATA_DIR, name)
+        if os.path.isdir(d) and d != _default_dir:
+            app.mount(f"/{name}/static", StaticFiles(directory=d), name=f"static-{name}")
+
+
+_mount_app_statics()
