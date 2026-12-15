@@ -3,6 +3,12 @@ name: deploy
 on:
   push:
     branches: [main]
+    # 只改文档/素材时不重新部署（否则每次写 README 都会重建容器）
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.github/**'
+      - '*.png'
   workflow_dispatch:
 
 # 统一部署流水线（focus-infra）：构建镜像 → 推阿里云 ACR → 服务器内网拉取 → Traefik 路由 → 健康检查
