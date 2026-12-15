@@ -15,6 +15,9 @@ jobs:
       app: focus-updates
       domain: updates.focus.beer
       type: docker
+      # 必须带 .env：里面的 CDN_BASE 决定 manifest 里 bundle/asset 的地址
+      # （丢了它 → 客户端拿到站内 404 地址 → 下载到占位内容 → 冷启动白屏）
+      use_env_file: true
       # 本仓库没有配 ACR 凭据（镜像只有 ~55MB），用 ssh 传输即可
       transport: ssh
       port: 8080
