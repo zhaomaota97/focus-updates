@@ -21,10 +21,11 @@ import hashlib
 import json
 import logging
 import os
+import uuid
 from datetime import datetime, timezone
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -87,18 +88,79 @@ def _base_url(request: Request) -> str:
     return f"{proto}://{host}"
 
 
+def _wants_protocol_1(request: Request) -> bool:
+    """expo-updates 新版（protocol 1）要求 multipart/mixed 响应。
+
+    ⚠️ 以前这里一律返回纯 JSON 却带着 `expo-protocol-version: 1` 头，
+    客户端按 protocol 1 解析 multipart 失败，于是报
+    "Failed to check for update"（源码里就是 checkForUpdateAsync rejected）。
+    """
+    if (request.headers.get("expo-protocol-version") or "").strip() == "1":
+        return True
+    return "multipart/mixed" in (request.headers.get("accept") or "").lower()
+
+
+def _multipart_xpo(body: dict, request: Request) -> Response:
+    """构造 protocol 1 的 multipart/mixed 响应。"""
+    boundary = uuid.uuid4().hex
+    manifest_json = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+    parts = [
+        f"--{boundary}",
+        'Content-Type: application/expo+json; charset="utf-8"',
+        'Content-Disposition: form-data; name="manifest"',
+        "",
+        manifest_json,
+        f"--{boundary}--",
+        "",
+    ]
+    payload = "\r\n".join(parts)
+    return Response(
+        content=payload,
+        media_type=f"multipart/mixed; boundary={boundary}",
+        headers={
+            "expo-protocol-version": "1",
+            "expo-sfv-version": "0",
+            "cache-control": "no-store",
+        },
+    )
+
+
+def _no_update(request: Request) -> Response:
+    """没有可用更新：protocol 1 返回 directive noUpdate，protocol 0 返回 204。"""
+    if _wants_protocol_1(request):
+        boundary = uuid.uuid4().hex
+        parts = [
+            f"--{boundary}",
+            'Content-Type: application/json; charset="utf-8"',
+            'Content-Disposition: form-data; name="directive"',
+            "",
+            '{"type":"noUpdate"}',
+            f"--{boundary}--",
+            "",
+        ]
+        return Response(
+            content="\r\n".join(parts),
+            media_type=f"multipart/mixed; boundary={boundary}",
+            headers={
+                "expo-protocol-version": "1",
+                "expo-sfv-version": "0",
+                "cache-control": "no-store",
+            },
+        )
+    return JSONResponse(status_code=204, content=None)
+
+
 def _build_manifest(request: Request, app_name: str):
     mp = meta_path(app_name)
     if not os.path.isfile(mp):
-        # 204 = 该应用还没有可用更新，客户端继续用内置包
-        return JSONResponse(status_code=204, content=None)
+        return _no_update(request)
 
     with open(mp, encoding="utf-8") as f:
         meta = json.load(f)
     file_meta = (meta.get("fileMetadata") or {}).get(PLATFORM) or {}
     bundle = (file_meta.get("bundle") or "").replace("\\", "/")
     if not bundle:
-        return JSONResponse(status_code=204, content=None)
+        return _no_update(request)
 
     base = _base_url(request)
     prefix = "" if app_dir(app_name) == DATA_DIR else f"/{app_name}"
@@ -157,10 +219,13 @@ def _build_manifest(request: Request, app_name: str):
         "metadata": {},
         "extra": {},
     }
+    # protocol 1（expo-updates 29 / SDK 54 起默认）必须 multipart；老客户端仍给纯 JSON
+    if _wants_protocol_1(request):
+        return _multipart_xpo(body, request)
     return JSONResponse(
         body,
         headers={
-            "expo-protocol-version": "1",
+            "expo-protocol-version": "0",
             "expo-sfv-version": "0",
             "cache-control": "no-store",
         },
