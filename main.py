@@ -68,17 +68,39 @@ def health():
     return {"ok": True, "platform": PLATFORM, "defaultApp": DEFAULT_APP, "apps": sorted(apps), "cdn": CDN_BASE or None}
 
 
+def _is_expo_client(request: Request) -> bool:
+    ua = (request.headers.get("user-agent") or "").lower()
+    return bool(
+        request.headers.get("expo-platform")
+        or request.headers.get("expo-protocol-version")
+        or request.headers.get("expo-runtime-version")
+        or "multipart/mixed" in (request.headers.get("accept") or "").lower()
+        or ua.startswith("okhttp")
+    )
+
+
+def _info_page() -> JSONResponse:
+    return JSONResponse(
+        {
+            "service": "focus-updates",
+            "desc": "自建 Expo OTA 更新服务器（协议 v1，多应用）",
+            "usage": {
+                "default": "/manifest",
+                "by_app": "/<app>/manifest（如 /recall/manifest）",
+                "note": "客户端请求的是 app.json 里 updates.url 本身，任何路径带 expo-* 头都会返回 manifest",
+            },
+            "health": "/health",
+        }
+    )
+
+
 @app.get("/")
-def index():
-    return {
-        "service": "focus-updates",
-        "desc": "自建 Expo OTA 更新服务器（协议 v1，多应用）",
-        "usage": {
-            "default": "/manifest",
-            "by_app": "/<app>/manifest（如 /recall/manifest）",
-        },
-        "health": "/health",
-    }
+def index(request: Request):
+    # expo-updates 客户端不会自动补 /manifest，它的请求就是 updates.url 本身；
+    # 当 updates.url 是 https://caixin.focus.beer/updates 时，stripPrefix 后命中这里。
+    if _is_expo_client(request):
+        return _build_manifest(request, DEFAULT_APP)
+    return _info_page()
 
 
 def _base_url(request: Request) -> str:
@@ -240,6 +262,19 @@ def manifest_default(request: Request):
 @app.get("/{app_name}/manifest")
 def manifest_app(app_name: str, request: Request):
     return _build_manifest(request, app_name)
+
+
+# ⚠️ 关键兼容路由：expo-updates 客户端请求的是 **app.json 里的 updates.url 本身**，
+#    不会自动补 /manifest（见 expo-updates FileDownloader: .url(configuration.updateUrl)）。
+#    所以 App 配了 `https://caixin.focus.beer/updates` 时，请求路径就是 `/updates`（stripPrefix 后是 `/`），
+#    以前这里返回信息页 JSON（没有 expo-protocol-version 头）→ 客户端报
+#    "Failed to download remote update: Legacy manifests are no longer supported"。
+#    现在：只要请求带 expo 客户端标识，任何路径都当 manifest 处理。
+@app.get("/{full_path:path}")
+def manifest_fallback(full_path: str, request: Request):
+    if not _is_expo_client(request):
+        return _info_page()
+    return _build_manifest(request, DEFAULT_APP)
 
 
 # 默认应用的静态资源
