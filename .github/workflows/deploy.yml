@@ -5,74 +5,18 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# 统一部署流水线（focus-infra）：构建镜像 → 推阿里云 ACR → 服务器内网拉取 → Traefik 路由 → 健康检查
+# 说明：caixin.focus.beer/updates/* 的路径路由已用 Traefik file provider 固定
+#      （/srv/edge/traefik/dynamic/focus-updates-path.yml），所以这里只需常规 host 路由。
 jobs:
   deploy:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: 配置 SSH
-        run: |
-          set -euo pipefail
-          mkdir -p ~/.ssh
-          printf '%s\n' "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-          echo "${{ secrets.DEPLOY_HOST }}" > ~/.deploy_host
-          echo "${{ secrets.DEPLOY_USER }}" > ~/.deploy_user
-          HOST="$(cat ~/.deploy_host)"; USER="$(cat ~/.deploy_user)"
-          ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new "$USER@$HOST" 'echo "SSH OK: $(whoami)@$(hostname)"'
-
-      - name: 构建镜像
-        run: |
-          set -euo pipefail
-          TAG="${GITHUB_SHA::12}"
-          docker build -t "focus-updates:$TAG" -t focus-updates:latest .
-          echo "TAG=$TAG" >> "$GITHUB_ENV"
-
-      - name: 传输镜像到服务器
-        run: |
-          set -euo pipefail
-          HOST="$(cat ~/.deploy_host)"; USER="$(cat ~/.deploy_user)"
-          docker save "focus-updates:$TAG" | gzip -9 \
-            | ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes "$USER@$HOST" 'gunzip | docker load'
-
-      - name: 切换镜像并重建容器
-        run: |
-          set -euo pipefail
-          HOST="$(cat ~/.deploy_host)"; USER="$(cat ~/.deploy_user)"
-          ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes "$USER@$HOST" "
-            set -e
-            cd /srv/stack/focus-updates
-            cp compose.yml \"compose.yml.bak-\$(date +%s)\"
-            sed -i 's|image: focus-updates:.*|image: focus-updates:${TAG}|' compose.yml
-            grep 'image:' compose.yml
-            docker compose up -d --force-recreate
-            sleep 5
-            docker ps --format '{{.Names}} {{.Status}}' | grep focus-updates
-          "
-
-      - name: 冒烟检查（健康 + 协议协商）
-        run: |
-          set -euo pipefail
-          for i in $(seq 1 10); do
-            if curl -fsS --max-time 5 https://updates.focus.beer/health > /dev/null; then break; fi
-            echo "等待服务就绪（$i/10）"; sleep 3
-          done
-          curl -fsS --max-time 10 https://updates.focus.beer/health && echo
-
-          # protocol 1（Expo SDK 54 / expo-updates 29）必须返回 multipart/mixed
-          curl -fsS -D /tmp/h1.txt -o /tmp/m1.txt \
-            -H "expo-platform: android" -H "expo-runtime-version: 1" \
-            -H "expo-protocol-version: 1" \
-            -H "accept: multipart/mixed,application/expo+json,application/json" \
-            https://updates.focus.beer/manifest
-          grep -qi "content-type: multipart/mixed" /tmp/h1.txt || { echo "::error::protocol 1 未返回 multipart/mixed"; cat /tmp/h1.txt; exit 1; }
-          grep -q 'name="manifest"' /tmp/m1.txt || { echo "::error::multipart 里缺少 manifest part"; head -20 /tmp/m1.txt; exit 1; }
-
-          # protocol 0 仍应返回 JSON
-          curl -fsS -D /tmp/h0.txt -o /dev/null \
-            -H "expo-platform: android" -H "expo-runtime-version: 1" \
-            -H "expo-protocol-version: 0" -H "accept: application/json" \
-            https://updates.focus.beer/manifest
-          grep -qi "content-type: application/json" /tmp/h0.txt || { echo "::error::protocol 0 未返回 JSON"; cat /tmp/h0.txt; exit 1; }
-          echo "✅ 协议协商正常（1=multipart, 0=json）"
+    uses: zhaomaota97/focus-infra/.github/workflows/deploy-app.yml@v2
+    with:
+      app: focus-updates
+      domain: updates.focus.beer
+      type: docker
+      port: 8080
+      health_path: /health
+      volumes: /srv/updates:/data:ro
+      memory_limit: 128m
+    secrets: inherit
